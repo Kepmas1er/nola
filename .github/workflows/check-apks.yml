@@ -20,9 +20,22 @@ concurrency:
 
 jobs:
   verify:
+    name: APKs and Android ${{ matrix.android }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - android: 9
+            api: 28
+            abi: x86
+          - android: 15
+            api: 35
+            abi: x86_64
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
+      NOLA_API: ${{ matrix.api }}
+      NOLA_ABI: ${{ matrix.abi }}
       NOLA_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       NOLA_APKS: ${{ github.workspace }}/build/downloads
     steps:
@@ -54,13 +67,22 @@ jobs:
           fi
           python3 .github/scripts/check_apks.py check
 
-      - name: Install and open Universal on Android 15
+      - name: Install and open Universal on Android ${{ matrix.android }}
         shell: bash
         run: |
           set -euo pipefail
-          image="system-images;android-35;default;x86_64"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/nola-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          image="system-images;android-$NOLA_API;default;$NOLA_ABI"
           sdkmanager --install "emulator" "$image" | tail -c 1000
-          avdmanager create avd --name nola --package "$image" --device pixel_6 --force <<< "no"
+          avdmanager create avd --name nola --package "$image" --device pixel_6 \
+            --path "$ANDROID_AVD_HOME/nola.avd" --force <<< "no"
+          test -s "$ANDROID_AVD_HOME/nola.avd/config.ini"
+          if ! test -s "$ANDROID_AVD_HOME/nola.ini"; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s/nola.avd\ntarget=android-%s\n' \
+              "$ANDROID_AVD_HOME" "$NOLA_API" > "$ANDROID_AVD_HOME/nola.ini"
+          fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx nola
           if ! test -w /dev/kvm; then
             sudo chgrp "$(id -g)" /dev/kvm
             sudo chmod g+rw /dev/kvm
@@ -72,6 +94,14 @@ jobs:
             > "$RUNNER_TEMP/nola-emulator.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for _ in {1..80}; do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              tail -n 40 "$RUNNER_TEMP/nola-emulator.log"
+              exit 1
+            fi
+            if adb devices | grep -q '^emulator-5554'; then break; fi
+            sleep 1
+          done
           if ! python3 .github/scripts/check_apks.py smoke; then
             tail -n 40 "$RUNNER_TEMP/nola-emulator.log"
             exit 1

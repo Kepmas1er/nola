@@ -137,6 +137,8 @@ def smoke():
         time.sleep(2)
     require(shell("getprop", "sys.boot_completed") == "1", "Android failed to boot")
     require(shell("getprop", "ro.kernel.qemu") == "1", "Expected an Android emulator")
+    level = shell("getprop", "ro.build.version.sdk")
+    require(level == os.environ["NOLA_API"], "Wrong Android system image")
     shell("wm", "dismiss-keyguard")
     shell("input", "keyevent", "82")
     result = adb("install", str(ROOT / NAMES[1]), timeout=180)
@@ -144,7 +146,7 @@ def smoke():
     activity = PACK + "/dev.nola.MainActivity"
     require("Status: ok" in shell("am", "start", "-W", "-n", activity), "Could not launch Nola")
     visible(["VPN"])
-    print("Universal installed and home rendered on Android 15")
+    print(f"Universal installed and home rendered on API {level}")
     if GPS:
         shell("am", "start", "-W", "-n", activity, "-a", "dev.nola.android.OPEN_GPS")
         visible(["GPS setup", "Настройка GPS"])
