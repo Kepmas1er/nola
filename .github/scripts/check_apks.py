@@ -28,6 +28,9 @@ require(re.fullmatch(r"v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", TAG), "Use a tag li
 VERSION = TAG[1:]
 GPS = tuple(map(int, VERSION.split("."))) >= (0, 2, 19)
 BACKGROUND = tuple(map(int, VERSION.split("."))) >= (0, 2, 20)
+UPGRADE = BACKGROUND and os.environ.get("NOLA_API") == "36"
+PREVIOUS_SHA = "349235b7449e00027dc3c7c68ba55c40d5df243113f7e89448ac6c4ce19fd446"
+PREVIOUS = ROOT / "Nola-0.2.19-universal.apk"
 NAMES = [f"Nola-{VERSION}-{abi}.apk" for abi in ABIS]
 
 
@@ -57,6 +60,13 @@ def fetch():
             require(path.stat().st_size == asset["size"], "Size mismatch")
             require("sha256:" + digest(path) == asset["digest"], "GitHub digest mismatch")
     print(f"{TAG} · updater metadata and four downloads verified")
+    if UPGRADE:
+        # A pinned public APK from before the optional permission was introduced.
+        with PREVIOUS.open("wb") as file:
+            subprocess.run(["gh", "release", "download", "v0.2.19", "--repo", REPO,
+                            "--pattern", PREVIOUS.name, "--output", "-"],
+                           stdout=file, timeout=180, check=True)
+        require(digest(PREVIOUS) == PREVIOUS_SHA, "Wrong migration fixture")
 
 
 def digest(path):
@@ -206,9 +216,10 @@ def smoke():
             find(["background location"], absent=True)
             print("No separate background access row before Android 10", flush=True)
         else:
-            tap("background location", scroll=True)
-            tap("grant permission")
-            tap("while using the app", system=True, ids=["permission_allow_foreground_only_button"])
+            if not UPGRADE:
+                tap("background location", scroll=True)
+                tap("grant permission")
+                tap("while using the app", system=True, ids=["permission_allow_foreground_only_button"])
             find(["background access not granted"], scroll=True)
             check_state(False)
             tap("background location")
@@ -339,9 +350,22 @@ def smoke():
     shell("input", "keyevent", "KEYCODE_WAKEUP")
     shell("wm", "dismiss-keyguard")
     shell("input", "keyevent", "82")
-    result = adb("install", str(ROOT / NAMES[1]), timeout=180)
-    require("Success" in result, "APK install failed")
     activity = PACK + "/dev.nola.MainActivity"
+    if UPGRADE:
+        require(digest(PREVIOUS) == PREVIOUS_SHA, "Unexpected previous version")
+        require("Success" in adb("install", str(PREVIOUS), timeout=180), "Could not install 0.2.19")
+        shell("am", "start", "-W", "-n", activity, "-a", "dev.nola.android.OPEN_GPS")
+        visible(["GPS setup"])
+        shell("input", "tap", *control("Continue"))
+        visible(["Start monitoring"])
+        shell("am", "force-stop", PACK)
+        for permission in ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"]:
+            shell("pm", "grant", PACK, "android.permission." + permission)
+        old = shell("dumpsys", "package", PACK)
+        require("versionName=0.2.19" in old and "android.permission.ACCESS_BACKGROUND_LOCATION" not in old,
+                "Unexpected 0.2.19 permissions")
+    result = adb("install", "-r", str(ROOT / NAMES[1]), timeout=180)
+    require("Success" in result, "APK install failed")
     require("Status: ok" in shell("am", "start", "-W", "-n", activity), "Could not launch Nola")
     visible(["VPN"])
     print(f"Universal installed and home rendered on API {level}")
@@ -350,10 +374,11 @@ def smoke():
         shell("settings", "put", "global", "animator_duration_scale", "0")
         shell("am", "force-stop", PACK)
         shell("am", "start", "-W", "-n", activity, "-a", "dev.nola.android.OPEN_GPS")
-        visible(["GPS setup", "Настройка GPS"])
-        visible(["Device location", "Геолокация телефона"])
-        x1, y1, x2, y2 = visible(["Continue", "Продолжить"])
-        shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+        if not UPGRADE:
+            visible(["GPS setup", "Настройка GPS"])
+            visible(["Device location", "Геолокация телефона"])
+            x1, y1, x2, y2 = visible(["Continue", "Продолжить"])
+            shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
         visible(["Start monitoring", "Запустить проверку"])
         services = shell("dumpsys", "activity", "services", PACK)
         require("ACTIVITY MANAGER SERVICES" in services and "dev.nola.gps.GpsService" not in services,
@@ -364,9 +389,14 @@ def smoke():
             location.append("ACCESS_BACKGROUND_LOCATION")
         for permission in location:
             name = "android.permission." + permission
-            require(name in permissions and name + ": granted=true" not in permissions,
-                    "Unexpected GPS permission during initial setup")
-        print("GPS checklist skipped without permission requests or starting GPS", flush=True)
+            granted = UPGRADE and permission != "ACCESS_BACKGROUND_LOCATION"
+            require(name in permissions and (name + ": granted=true" in permissions) == granted,
+                    f"Unexpected grant during setup: {name}")
+        if UPGRADE:
+            require(f"versionName={VERSION}" in permissions, "Upgrade version mismatch")
+            print("Upgrade from 0.2.19 kept the guide preference and precise access without granting background", flush=True)
+        else:
+            print("GPS checklist skipped without permission requests or starting GPS", flush=True)
         if BACKGROUND:
             test_background()
         test_editor()

@@ -34,6 +34,9 @@ jobs:
           - android: 15
             api: 35
             image: default
+          - android: 16
+            api: 36
+            image: default
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
