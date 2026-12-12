@@ -1,0 +1,164 @@
+"""Black-box checks for Nola's public, pre-signed Android downloads."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+from zipfile import ZipFile
+
+PACK = "dev.nola.android"
+SIGNER = "7b19d0290a364caba98269e56cc1bf892f18aea1c302dccdba5602b176204e99"
+ABIS = {"arm64-v8a": {"arm64-v8a"}, "universal": {"arm64-v8a", "armeabi-v7a", "x86", "x86_64"}}
+ROOT = Path(os.environ["NOLA_APKS"])
+TAG = os.environ["NOLA_TAG"]
+REPO = os.environ["GITHUB_REPOSITORY"]
+
+
+def require(condition, why):
+    if not condition:
+        raise RuntimeError(why)
+
+
+require(re.fullmatch(r"v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", TAG), "Use a tag like v0.2.19")
+VERSION = TAG[1:]
+GPS = tuple(map(int, VERSION.split("."))) >= (0, 2, 19)
+NAMES = [f"Nola-{VERSION}-{abi}.apk" for abi in ABIS]
+
+
+def run(*args, timeout=90):
+    return subprocess.check_output(args, timeout=timeout, text=True, encoding="utf-8").strip()
+
+
+def fetch():
+    release = json.loads(run("gh", "api", f"repos/{REPO}/releases/tags/{TAG}"))
+    require(release["tag_name"] == TAG and not release["draft"], "Expected a published release")
+    assets = {a["name"]: a for a in release["assets"]}
+    require({n for n in assets if n.lower().endswith(".apk")} == set(NAMES), "Unexpected APK set")
+    require("### Что изменилось" in release["body"], "Missing in-app change notes")
+    ROOT.mkdir(parents=True, exist_ok=True)
+    for apk in NAMES:
+        for name in (apk, apk + ".sha256"):
+            asset = assets[name]
+            require(asset["state"] == "uploaded", "Download incomplete")
+            expected = f"https://github.com/{REPO}/releases/download/{TAG}/{name}"
+            require(asset["browser_download_url"] == expected, "Unexpected updater URL")
+            require(0 < asset["size"] <= (384 * 1024**2 if name == apk else 1024), "Unexpected size")
+            path = ROOT / name
+            with path.open("wb") as target:
+                subprocess.run(["gh", "api", "-H", "Accept: application/octet-stream",
+                                f"repos/{REPO}/releases/assets/{int(asset['id'])}"],
+                               stdout=target, timeout=180, check=True)
+            require(path.stat().st_size == asset["size"], "Size mismatch")
+            require("sha256:" + digest(path) == asset["digest"], "GitHub digest mismatch")
+    print(f"{TAG} · updater metadata and four downloads verified")
+
+
+def digest(path):
+    with path.open("rb") as src:
+        return hashlib.file_digest(src, "sha256").hexdigest()
+
+
+def tools_dir():
+    candidates = [p for p in (Path(os.environ["ANDROID_HOME"]) / "build-tools").iterdir()
+                  if re.fullmatch(r"\d+\.\d+\.\d+", p.name) and int(p.name.split(".")[0]) >= 35]
+    return max(candidates, key=lambda p: tuple(map(int, p.name.split("."))))
+
+
+def check():
+    tools = tools_dir()
+    suffix = ".exe" if os.name == "nt" else ""
+    signer = tools / ("apksigner.bat" if suffix else "apksigner")
+    codes = set()
+    for abi, name in zip(ABIS, NAMES):
+        apk = ROOT / name
+        sha = digest(apk)
+        require((ROOT / (name + ".sha256")).read_text(encoding="utf-8-sig").split() == [sha, name],
+                "Incorrect SHA-256 sidecar")
+        cert = run(signer, "verify", "--verbose", "--print-certs", apk)
+        for proof in ["Number of signers: 1", "Signer #1 certificate SHA-256 digest: " + SIGNER,
+                      "Verified using v2 scheme (APK Signature Scheme v2): true",
+                      "Verified using v3 scheme (APK Signature Scheme v3): true"]:
+            require(proof in cert.splitlines(), "Signature verification failed")
+        run(tools / ("zipalign" + suffix), "-c", "-P", "16", "4", apk)
+        info = run(tools / ("aapt" + suffix), "dump", "badging", apk)
+        require(f"package: name='{PACK}' " in info and f"versionName='{VERSION}'" in info,
+                "Invalid package name or release version")
+        codes.add(int(re.search(r"versionCode='(\d+)'", info).group(1)))
+        require("application-debuggable" not in info and "application-testOnly" not in info,
+                "Unexpected debug or test package")
+        require("launchable-activity: name='dev.nola.MainActivity'" in info, "No launcher")
+        require("sdkVersion:'26'" in info and "targetSdkVersion:'36'" in info, "Android SDK version changed")
+        if GPS:
+            for permission in ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION", "FOREGROUND_SERVICE_LOCATION"]:
+                require("android.permission." + permission in info, "GPS permission missing")
+            for permission in ["ACCESS_BACKGROUND_LOCATION", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"]:
+                require("android.permission." + permission not in info, "Unexpected GPS permission")
+        with ZipFile(apk) as archive:
+            names = archive.namelist()
+            require(len(set(names)) == len(names) and archive.testzip() is None, "Damaged APK")
+            require({n.split("/")[1] for n in names if n.startswith("lib/") and n.endswith("/libgojni.so")}
+                    == ABIS[abi], "Native library ABI mismatch")
+            if GPS:
+                for key in ["atlas/world.bin", "atlas/cities.json", "licenses/LimaShield.txt",
+                            "licenses/Natural-Earth.md"]:
+                    require(archive.getinfo("assets/" + key).file_size > 0, "Missing atlas or notice")
+        print(f"{name} · {sha} · signature, alignment, package and ABI OK")
+    require(len(codes) == 1 and min(codes) > 0, "versionCode mismatch")
+
+
+def smoke():
+    serial = "emulator-5554"
+
+    def adb(*args, timeout=90):
+        return run("adb", "-s", serial, *args, timeout=timeout)
+
+    def shell(*args):
+        return adb("shell", *args)
+
+    def visible(texts):
+        for _ in range(7):
+            xml = shell("uiautomator dump /data/local/tmp/nola-window.xml >/dev/null "
+                        "&& cat /data/local/tmp/nola-window.xml || true")
+            if "<hierarchy" in xml:
+                tree = ET.fromstring(xml[xml.index("<hierarchy"):])
+                for element in tree.iter("node"):
+                    if element.get("package") == PACK and element.get("text") in texts:
+                        return list(map(int, re.findall(r"\d+", element.get("bounds"))))
+            time.sleep(2)
+        raise RuntimeError("Could not find " + texts[0] + " in Nola")
+
+    adb("wait-for-device", timeout=180)
+    for _ in range(90):
+        if shell("getprop", "sys.boot_completed") == "1":
+            break
+        time.sleep(2)
+    require(shell("getprop", "sys.boot_completed") == "1", "Android failed to boot")
+    require(shell("getprop", "ro.kernel.qemu") == "1", "Expected an Android emulator")
+    shell("wm", "dismiss-keyguard")
+    shell("input", "keyevent", "82")
+    result = adb("install", str(ROOT / NAMES[1]), timeout=180)
+    require("Success" in result, "APK install failed")
+    activity = PACK + "/dev.nola.MainActivity"
+    require("Status: ok" in shell("am", "start", "-W", "-n", activity), "Could not launch Nola")
+    visible(["VPN"])
+    print("Universal installed and home rendered on Android 15")
+    if GPS:
+        shell("am", "start", "-W", "-n", activity, "-a", "dev.nola.android.OPEN_GPS")
+        visible(["GPS setup", "Настройка GPS"])
+        visible(["Device location", "Геолокация телефона"])
+        x1, y1, x2, y2 = visible(["Continue", "Продолжить"])
+        shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+        visible(["Start monitoring", "Запустить проверку"])
+        services = shell("dumpsys", "activity", "services", PACK)
+        require("ACTIVITY MANAGER SERVICES" in services and "dev.nola.gps.GpsService" not in services,
+                "Unexpected GPS startup")
+        print("GPS checklist skipped without permission requests or starting GPS")
+    require(shell("pidof", PACK), "Nola exited unexpectedly")
+
+
+if __name__ == "__main__":
+    {"fetch": fetch, "check": check, "smoke": smoke}[sys.argv[1]]()

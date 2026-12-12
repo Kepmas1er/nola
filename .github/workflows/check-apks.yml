@@ -1,0 +1,62 @@
+name: Check Nola APKs
+run-name: Check Nola APKs · ${{ github.event.release.tag_name || inputs.tag }}
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published Nola release tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-checks-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      NOLA_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      NOLA_APKS: ${{ github.workspace }}/build/downloads
+    steps:
+      - name: Get the release checks
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Verify the updater feed and download files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/check_apks.py fetch
+
+      - name: Verify checksums, signatures, manifests, alignment and CPU support
+        run: python3 .github/scripts/check_apks.py check
+
+      - name: Install and open Universal on Android 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="system-images;android-35;default;x86_64"
+          sdkmanager --install "emulator" "platform-tools" "$image" > "$RUNNER_TEMP/nola-sdk.log"
+          avdmanager create avd --name nola --package "$image" --device pixel_6 --force <<< "no"
+          if ! test -w /dev/kvm; then
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          fi
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd nola -port 5554 -no-window -no-snapshot \
+            -no-boot-anim -no-audio -gpu software -cores 2 -memory 2048 -accel on \
+            > "$RUNNER_TEMP/nola-emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          if ! python3 .github/scripts/check_apks.py smoke; then
+            tail -n 40 "$RUNNER_TEMP/nola-emulator.log"
+            exit 1
+          fi
