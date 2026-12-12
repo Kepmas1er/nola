@@ -132,6 +132,65 @@ def smoke():
         focus = shell("dumpsys window windows | grep -E 'mCurrentFocus=|mFocusedApp=' || true")
         raise RuntimeError(f"Could not find {texts[0]} in Nola, focused window: {focus}")
 
+    def control(label, *, field=None, expected=None):
+        for _ in range(5):
+            xml = shell("uiautomator dump /data/local/tmp/nola-editor.xml >/dev/null "
+                        "&& cat /data/local/tmp/nola-editor.xml || true")
+            if "<hierarchy" in xml:
+                tree = ET.fromstring(xml[xml.index("<hierarchy"):])
+                for e in tree.iter("node"):
+                    if e.get("package") != PACK or e.get("enabled") != "true":
+                        continue
+                    if field is None and label not in (e.get("text"), e.get("content-desc")):
+                        continue
+                    if field is not None and (e.get("resource-id") != field or
+                                              (expected and e.get("text") != expected)):
+                        continue
+                    x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", e.get("bounds")))
+                    if x2 > x1 and y2 > y1:
+                        return str((x1+x2)//2), str((y1+y2)//2)
+            time.sleep(1)
+        raise RuntimeError("Missing server editor control: " + label)
+
+    def test_editor():
+        # A local fixture on this new emulator. No subscription or external server.
+        uri = "vless://00000000-0000-4000-8000-000000000001@127.0.0.1:32443?security=tls&type=tcp&sni=localhost#LabNode"
+        launch = shell(f"am start -W -n {activity} -a android.intent.action.SEND -t text/plain "
+                       f"--es android.intent.extra.TEXT '{uri}'")
+        require("Status: ok" in launch, "Could not open the share preview")
+
+        def tap(label):
+            shell("input", "tap", *control(label))
+
+        def change_name():
+            shell("input", "tap", *control("name", field="config-NAME", expected="LabNode"))
+            shell("input keyevent KEYCODE_MOVE_END && input text x")
+            control("edited name", field="config-NAME", expected="LabNodex")
+
+        tap("Import")
+        control("LabNode")
+        tap("Server details")
+        tap("Configuration")
+        change_name()
+        tap("Back")
+        tap("Discard")
+        control("LabNode")
+        print("Shared local server imported. Discard left the original name intact", flush=True)
+        tap("Server details")
+        tap("Configuration")
+        tap("Configuration actions")
+        tap("Edit link")
+        tap("Preview")
+        tap("Fill in fields")
+        change_name()
+        tap("Save")
+        control("LabNodex")
+        shell("am", "force-stop", PACK)
+        require("Status: ok" in shell("am", "start", "-W", "-n", activity), "Could not reopen catalog")
+        tap("Servers")
+        control("LabNodex")
+        print("Link preview repopulated the form. Renamed server persisted after relaunch", flush=True)
+
     def sample_card():
         # Keep the samples in memory. Ignore the notification area and navigation bar.
         raw = subprocess.check_output(["adb", "-s", serial, "exec-out", "screencap"], timeout=45)
@@ -208,7 +267,8 @@ def smoke():
             name = "android.permission." + permission
             require(name in permissions and name + ": granted=true" not in permissions,
                     "Unexpected GPS permission during initial setup")
-        print("GPS checklist skipped without permission requests or starting GPS")
+        print("GPS checklist skipped without permission requests or starting GPS", flush=True)
+        test_editor()
     require(shell("pidof", PACK), "Nola exited unexpectedly")
 
 
