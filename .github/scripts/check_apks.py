@@ -128,7 +128,8 @@ def smoke():
                     if element.get("package") == PACK and element.get("text") in texts:
                         return list(map(int, re.findall(r"\d+", element.get("bounds"))))
             time.sleep(2)
-        raise RuntimeError("Could not find " + texts[0] + " in Nola")
+        focus = shell("dumpsys window windows | grep -E 'mCurrentFocus=|mFocusedApp=' || true")
+        raise RuntimeError(f"Could not find {texts[0]} in Nola, focused window: {focus}")
 
     adb("wait-for-device", timeout=180)
     for _ in range(90):
@@ -139,6 +140,13 @@ def smoke():
     require(shell("getprop", "ro.kernel.qemu") == "1", "Expected an Android emulator")
     level = shell("getprop", "ro.build.version.sdk")
     require(level == os.environ["NOLA_API"], "Wrong Android system image")
+    # UIAutomator's XML dump waits for an idle accessibility event queue.
+    # Run the navigation test with reduced motion on the ephemeral emulator.
+    for key in ["window_animation_scale", "transition_animation_scale", "animator_duration_scale"]:
+        shell("settings", "put", "global", key, "0")
+        require(float(shell("settings", "get", "global", key)) == 0, "Motion still enabled")
+    shell("settings", "put", "system", "screen_off_timeout", "900000")
+    shell("input", "keyevent", "KEYCODE_WAKEUP")
     shell("wm", "dismiss-keyguard")
     shell("input", "keyevent", "82")
     result = adb("install", str(ROOT / NAMES[1]), timeout=180)
@@ -157,6 +165,11 @@ def smoke():
         services = shell("dumpsys", "activity", "services", PACK)
         require("ACTIVITY MANAGER SERVICES" in services and "dev.nola.gps.GpsService" not in services,
                 "Unexpected GPS startup")
+        permissions = shell("dumpsys", "package", PACK)
+        for permission in ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"]:
+            name = "android.permission." + permission
+            require(name in permissions and name + ": granted=true" not in permissions,
+                    "Unexpected GPS permission during initial setup")
         print("GPS checklist skipped without permission requests or starting GPS")
     require(shell("pidof", PACK), "Nola exited unexpectedly")
 
