@@ -27,6 +27,7 @@ def require(condition, why):
 require(re.fullmatch(r"v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", TAG), "Use a tag like v0.2.19")
 VERSION = TAG[1:]
 GPS = tuple(map(int, VERSION.split("."))) >= (0, 2, 19)
+BACKGROUND = tuple(map(int, VERSION.split("."))) >= (0, 2, 20)
 NAMES = [f"Nola-{VERSION}-{abi}.apk" for abi in ABIS]
 
 
@@ -95,8 +96,10 @@ def check():
         if GPS:
             for permission in ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION", "FOREGROUND_SERVICE_LOCATION"]:
                 require("android.permission." + permission in info, "GPS permission missing")
-            for permission in ["ACCESS_BACKGROUND_LOCATION", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"]:
-                require("android.permission." + permission not in info, "Unexpected GPS permission")
+            require(("android.permission.ACCESS_BACKGROUND_LOCATION" in info) == BACKGROUND,
+                    "Unexpected background access declaration for this version")
+            require("android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" not in info,
+                    "Unexpected battery exemption request")
         with ZipFile(apk) as archive:
             names = archive.namelist()
             require(len(set(names)) == len(names) and archive.testzip() is None, "Damaged APK")
@@ -152,6 +155,83 @@ def smoke():
             time.sleep(1)
         raise RuntimeError("Missing server editor control: " + label)
 
+    def test_background():
+        # This is an empty disposable emulator. Interact with the actual permission
+        # controller and check Android's grants, not just the text in the app.
+        size = re.search(r"(\d+)x(\d+)", shell("wm", "size"))
+        width, height = map(int, size.groups())
+        def find(titles, *, system=False, ids=(), scroll=False, absent=False):
+            for attempt in range(7):
+                xml = shell("uiautomator dump /data/local/tmp/nola-window.xml >/dev/null "
+                            "&& cat /data/local/tmp/nola-window.xml || true")
+                if "<hierarchy" in xml:
+                    tree = ET.fromstring(xml[xml.index("<hierarchy"):])
+                    packages = {"com.android.permissioncontroller", "com.google.android.permissioncontroller"} if system else {PACK}
+                    for n in tree.iter("node"):
+                        if n.get("package") not in packages:
+                            continue
+                        label = n.get("text", "").casefold()
+                        res = n.get("resource-id", "").split("/")[-1]
+                        if label not in titles and res not in ids:
+                            continue
+                        require(not absent, "Unexpected background switch before Android 10")
+                        x, y, x2, y2 = map(int, re.findall(r"-?\d+", n.get("bounds")))
+                        if x2 > x and y2 > y:
+                            return str((x+x2)//2), str((y+y2)//2)
+                    if absent and any(n.get("package") == PACK and n.get("text") == "Optional"
+                                      for n in tree.iter("node")):
+                        return
+                    if scroll and any(n.get("package") == PACK for n in tree.iter("node")):
+                        shell("input", "swipe", str(width//2), str(height*7//10),
+                              str(width//2), str(height*3//10), "350")
+                time.sleep(1)
+            focus = shell("dumpsys window | grep mCurrentFocus || true")
+            raise RuntimeError(f"Missing control {titles[0]} on API {level}: {focus}")
+
+        def tap(label, **options):
+            shell("input", "tap", *find([label], **options))
+
+        def check_state(background):
+            perms = shell("dumpsys", "package", PACK)
+            for name in ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION", "ACCESS_BACKGROUND_LOCATION"]:
+                granted = f"android.permission.{name}: granted=true" in perms
+                require(granted == (name != "ACCESS_BACKGROUND_LOCATION" or background), f"Wrong grant: {name}")
+            require("dev.nola.gps.GpsService" not in shell("dumpsys", "activity", "services", PACK),
+                    "A permission change started GPS")
+
+        tap("gps setup", scroll=True)
+        visible(["Continue"])
+        if int(level) < 29:
+            find(["optional"], scroll=True)
+            find(["background location"], absent=True)
+            print("No separate background access row before Android 10", flush=True)
+        else:
+            tap("background location", scroll=True)
+            tap("grant permission")
+            tap("while using the app", system=True, ids=["permission_allow_foreground_only_button"])
+            find(["background access not granted"], scroll=True)
+            check_state(False)
+            tap("background location")
+            find(["location access in the background"])
+            tap("cancel")
+            find(["background access not granted"])
+            check_state(False)
+            print("Foreground and background requests separated. Dismissal kept foreground access", flush=True)
+            tap("background location")
+            tap("choose access")
+            tap("allow all the time", system=True, ids=["permission_allow_always_button", "allow_always_radio_button"])
+            for _ in range(15):
+                if "android.permission.ACCESS_BACKGROUND_LOCATION: granted=true" in shell("dumpsys", "package", PACK):
+                    break
+                time.sleep(1)
+            check_state(True)
+            if "permissioncontroller" in shell("dumpsys window | grep mCurrentFocus || true"):
+                shell("input", "keyevent", "KEYCODE_BACK")
+            find(["allowed all the time"], scroll=True)
+            print("Android allowed all the time. Nola refreshed the status without starting GPS", flush=True)
+        tap("continue")
+        visible(["Start monitoring"])
+
     def test_editor():
         # A local fixture on this new emulator. No subscription or external server.
         uri = "vless://00000000-0000-4000-8000-000000000001@127.0.0.1:32443?security=tls&type=tcp&sni=localhost#LabNode"
@@ -166,11 +246,11 @@ def smoke():
             # A focused Android 9 text field can prevent UIAutomator from reaching idle.
             # Locate the fixed toolbar and footer before focusing the field. Verify the
             # result after leaving it, including a fresh re-read of the saved name.
-            if level == "28":
+            if int(level) <= 29:
                 action = control("Back") if discard else control("apply", field="config-apply")
             shell("input", "tap", *control("name", field="config-NAME", expected="LabNode"))
             shell("input keyevent KEYCODE_MOVE_END && input text x")
-            if level != "28":
+            if int(level) > 29:
                 # When the IME is visible, Android 15 moves the action above it.
                 control("edited name", field="config-NAME", expected="LabNodex")
                 tap("Back" if discard else "Save")
@@ -279,11 +359,16 @@ def smoke():
         require("ACTIVITY MANAGER SERVICES" in services and "dev.nola.gps.GpsService" not in services,
                 "Unexpected GPS startup")
         permissions = shell("dumpsys", "package", PACK)
-        for permission in ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"]:
+        location = ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"]
+        if BACKGROUND and int(level) >= 29:
+            location.append("ACCESS_BACKGROUND_LOCATION")
+        for permission in location:
             name = "android.permission." + permission
             require(name in permissions and name + ": granted=true" not in permissions,
                     "Unexpected GPS permission during initial setup")
         print("GPS checklist skipped without permission requests or starting GPS", flush=True)
+        if BACKGROUND:
+            test_background()
         test_editor()
     require(shell("pidof", PACK), "Nola exited unexpectedly")
 
