@@ -142,7 +142,7 @@ def smoke():
                     if element.get("package") == PACK and element.get("text") in texts:
                         return list(map(int, re.findall(r"\d+", element.get("bounds"))))
             time.sleep(2)
-        focus = shell("dumpsys window windows | grep -E 'mCurrentFocus=|mFocusedApp=' || true")
+        focus = shell("dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp=' || true")
         raise RuntimeError(f"Could not find {texts[0]} in Nola, focused window: {focus}")
 
     def control(label, *, field=None, expected=None):
@@ -253,17 +253,17 @@ def smoke():
         def tap(label):
             shell("input", "tap", *control(label))
 
-        def change_name(discard):
+        def change_name(discard, original="LabNode"):
             # A focused Android 9 text field can prevent UIAutomator from reaching idle.
             # Locate the fixed toolbar and footer before focusing the field. Verify the
             # result after leaving it, including a fresh re-read of the saved name.
             if int(level) <= 29:
                 action = control("Back") if discard else control("apply", field="config-apply")
-            shell("input", "tap", *control("name", field="config-NAME", expected="LabNode"))
+            shell("input", "tap", *control("name", field="config-NAME", expected=original))
             shell("input keyevent KEYCODE_MOVE_END && input text x")
             if int(level) > 29:
                 # When the IME is visible, Android 15 moves the action above it.
-                control("edited name", field="config-NAME", expected="LabNodex")
+                control("edited name", field="config-NAME", expected=original + "x")
                 tap("Back" if discard else "Save")
                 return
             time.sleep(0.7)
@@ -297,6 +297,41 @@ def smoke():
         tap("Configuration")
         control("saved name", field="config-NAME", expected="LabNodex")
         print("Link preview repopulated the form. Renamed server persisted after relaunch", flush=True)
+
+        if level == "28" and os.environ.get("NOLA_RECONNECT") == "1":
+            # Regression check for the reconnect dialog on Android 9. Use only
+            # the saved loopback profile and the local proxy, never a VPN or
+            # a real remote endpoint. Verify the process survives the switch.
+            server = shell("pidof", "system_server")
+            shell("am", "force-stop", PACK)
+            require("Status: ok" in shell("am", "start", "-W", "-n", activity), "Could not return home")
+            tap("Proxy")
+            tap("Start proxy")
+            visible(["Proxy running"])
+            app = shell("pidof", PACK)
+            print("Local proxy shown for the loopback fixture on Android 9", flush=True)
+            tap("Servers")
+            tap("Server details")
+            tap("Configuration")
+            change_name(discard=False, original="LabNodex")
+            control("LabNodexx")
+            tap("Home")
+            visible(["Proxy running"])
+            width, height = map(int, re.search(r"(\d+)x(\d+)", shell("wm", "size")).groups())
+            shell("input", "swipe", str(width//2), str(height*74//100), str(width//2), str(height//4), "400")
+            visible(["Previous settings are still in use"])
+            tap("Reconnect")
+            visible(["Apply changes?"])
+            tap("Continue")
+            time.sleep(2)
+            shell("input", "swipe", str(width//2), str(height//4), str(width//2), str(height*74//100), "350")
+            visible(["Proxy running"])
+            visible(["LabNodexx"])
+            require(shell("pidof", PACK) == app and shell("pidof", "system_server") == server,
+                    "Unexpected process restart during reconnect")
+            tap("Stop proxy")
+            visible(["Start proxy"])
+            print("Android 9 confirmed changes, reconnected to the edited local profile and stopped", flush=True)
 
     def sample_card():
         # Keep the samples in memory. Ignore the notification area and navigation bar.

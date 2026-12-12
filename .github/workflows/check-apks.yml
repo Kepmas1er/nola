@@ -1,5 +1,5 @@
 name: Check Nola APKs
-run-name: Check Nola APKs · ${{ github.event.release.tag_name || inputs.tag }}
+run-name: ${{ inputs.proxy_regression && 'Reconnect Nola' || 'Check Nola APKs' }} · ${{ github.event.release.tag_name || inputs.tag }}
 
 on:
   release:
@@ -10,6 +10,10 @@ on:
         description: Published Nola release tag
         required: true
         type: string
+      proxy_regression:
+        description: Check Android 9 proxy reconnection separately
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,22 +28,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - android: 9
-            api: 28
-            image: google_apis
-          - android: 10
-            api: 29
-            image: default
-          - android: 15
-            api: 35
-            image: default
-          - android: 16
-            api: 36
-            image: default
+        include: >-
+          ${{ fromJSON(inputs.proxy_regression &&
+            '[{"android":9,"api":28,"image":"google_apis"}]' ||
+            '[{"android":9,"api":28,"image":"google_apis"},
+              {"android":10,"api":29,"image":"default"},
+              {"android":15,"api":35,"image":"default"},
+              {"android":16,"api":36,"image":"default"}]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
+      NOLA_RECONNECT: ${{ inputs.proxy_regression && '1' || '0' }}
       NOLA_API: ${{ matrix.api }}
       NOLA_IMAGE: ${{ matrix.image }}
       NOLA_TAG: ${{ github.event.release.tag_name || inputs.tag }}
