@@ -163,7 +163,8 @@ def smoke():
                     if x2 > x1 and y2 > y1:
                         return str((x1+x2)//2), str((y1+y2)//2)
             time.sleep(1)
-        raise RuntimeError("Missing server editor control: " + label)
+        focus = shell("dumpsys window | grep mCurrentFocus || true")
+        raise RuntimeError(f"Missing control {label}, focused window: {focus}")
 
     def test_background():
         # This is an empty disposable emulator. Interact with the actual permission
@@ -305,7 +306,11 @@ def smoke():
             server = shell("pidof", "system_server")
             shell("am", "force-stop", PACK)
             require("Status: ok" in shell("am", "start", "-W", "-n", activity), "Could not return home")
+            tap("Servers")
+            tap("LabNodex")
+            visible(["VPN"])
             tap("Proxy")
+            visible(["Local proxy"])
             tap("Start proxy")
             visible(["Proxy running"])
             app = shell("pidof", PACK)
