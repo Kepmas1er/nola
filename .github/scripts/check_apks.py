@@ -166,9 +166,15 @@ def smoke():
             # A focused Android 9 text field can prevent UIAutomator from reaching idle.
             # Locate the fixed toolbar and footer before focusing the field. Verify the
             # result after leaving it, including a fresh re-read of the saved name.
-            action = control("Back") if discard else control("apply", field="config-apply")
+            if level == "28":
+                action = control("Back") if discard else control("apply", field="config-apply")
             shell("input", "tap", *control("name", field="config-NAME", expected="LabNode"))
             shell("input keyevent KEYCODE_MOVE_END && input text x")
+            if level != "28":
+                # When the IME is visible, Android 15 moves the action above it.
+                control("edited name", field="config-NAME", expected="LabNodex")
+                tap("Back" if discard else "Save")
+                return
             time.sleep(0.7)
             if "mInputShown=true" in shell("dumpsys input_method | grep mInputShown || true"):
                 shell("input", "keyevent", "KEYCODE_BACK")
