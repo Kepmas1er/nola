@@ -63,9 +63,7 @@ def digest(path):
 
 
 def tools_dir():
-    candidates = [p for p in (Path(os.environ["ANDROID_HOME"]) / "build-tools").iterdir()
-                  if re.fullmatch(r"\d+\.\d+\.\d+", p.name) and int(p.name.split(".")[0]) >= 35]
-    return max(candidates, key=lambda p: tuple(map(int, p.name.split("."))))
+    return Path(os.environ["ANDROID_HOME"]) / "build-tools" / "35.0.0"
 
 
 def check():
@@ -79,10 +77,11 @@ def check():
         require((ROOT / (name + ".sha256")).read_text(encoding="utf-8-sig").split() == [sha, name],
                 "Incorrect SHA-256 sidecar")
         cert = run(signer, "verify", "--verbose", "--print-certs", apk)
+        print(cert.split("Signer #1 certificate MD5 digest:")[0].strip(), flush=True)
         for proof in ["Number of signers: 1", "Signer #1 certificate SHA-256 digest: " + SIGNER,
                       "Verified using v2 scheme (APK Signature Scheme v2): true",
                       "Verified using v3 scheme (APK Signature Scheme v3): true"]:
-            require(proof in cert.splitlines(), "Signature verification failed")
+            require(proof in cert.splitlines(), f"Signature verification failed, expected {proof}")
         run(tools / ("zipalign" + suffix), "-c", "-P", "16", "4", apk)
         info = run(tools / ("aapt" + suffix), "dump", "badging", apk)
         require(f"package: name='{PACK}' " in info and f"versionName='{VERSION}'" in info,

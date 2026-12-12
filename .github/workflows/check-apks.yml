@@ -37,7 +37,11 @@ jobs:
         run: python3 .github/scripts/check_apks.py fetch
 
       - name: Verify checksums, signatures, manifests, alignment and CPU support
-        run: python3 .github/scripts/check_apks.py check
+        run: |
+          if ! test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"; then
+            sdkmanager --install "build-tools;35.0.0"
+          fi
+          python3 .github/scripts/check_apks.py check
 
       - name: Install and open Universal on Android 15
         shell: bash
