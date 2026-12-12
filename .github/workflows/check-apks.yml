@@ -27,15 +27,15 @@ jobs:
         include:
           - android: 9
             api: 28
-            abi: x86
+            image: google_apis
           - android: 15
             api: 35
-            abi: x86_64
+            image: default
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
       NOLA_API: ${{ matrix.api }}
-      NOLA_ABI: ${{ matrix.abi }}
+      NOLA_IMAGE: ${{ matrix.image }}
       NOLA_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       NOLA_APKS: ${{ github.workspace }}/build/downloads
     steps:
@@ -73,7 +73,7 @@ jobs:
           set -euo pipefail
           export ANDROID_AVD_HOME="$RUNNER_TEMP/nola-avd"
           mkdir -p "$ANDROID_AVD_HOME"
-          image="system-images;android-$NOLA_API;default;$NOLA_ABI"
+          image="system-images;android-$NOLA_API;$NOLA_IMAGE;x86_64"
           sdkmanager --install "emulator" "$image" | tail -c 1000
           avdmanager create avd --name nola --package "$image" --device pixel_6 \
             --path "$ANDROID_AVD_HOME/nola.avd" --force <<< "no"
