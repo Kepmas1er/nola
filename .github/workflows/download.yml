@@ -1,0 +1,115 @@
+name: Update Nola download
+
+on:
+  release:
+    types: [published, edited, unpublished, deleted, released]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nola-readme
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Sync README with the most recently published APK
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          import base64, html, json, os, re, subprocess, time
+          from urllib.parse import quote
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          branch = os.environ["BRANCH"]
+          web = "https://github.com/" + repo
+
+          def api(path, payload=None):
+              args = ["gh", "api", "repos/" + repo + "/" + path]
+              if payload:
+                  args += ["--method", "PUT", "--input", "-"]
+              return json.loads(subprocess.check_output(
+                  args, input=json.dumps(payload).encode() if payload else None))
+
+          def download(releases):
+              published = [r for r in releases if not r["draft"] and r["published_at"]]
+              for release in sorted(published, key=lambda r: (r["published_at"], r["id"]), reverse=True):
+                  assets = {a["name"]: a for a in release["assets"]
+                            if a["state"] == "uploaded" and a["size"] > 0}
+                  apks = [n for n in assets if n.lower().endswith(".apk") and
+                          not re.search(r"androidtest|unsigned|instrumentation", n, re.I)]
+                  if not apks:
+                      continue
+                  if len(apks) > 1:
+                      apks = [n for n in apks if "universal" in n.lower()]
+                  if len(apks) != 1:
+                      raise ValueError("Multiple APKs. Name one universal APK explicitly.")
+                  name = apks[0]
+                  tag = release["tag_name"]
+                  version = html.escape(re.sub(r"^[vV](?=[0-9])", "", tag))
+                  base = web + "/releases/download/" + quote(tag, safe="") + "/"
+                  apk = base + quote(name, safe="")
+                  url = web + "/releases/tag/" + quote(tag, safe="")
+                  size = max(1, round(assets[name]["size"] / 1048576))
+                  fields = [f'<a href="{url}"><strong>Nola {version}</strong></a>']
+                  if release["prerelease"]:
+                      fields.append("Тестовая сборка")
+                  if "debug" in name.lower():
+                      fields.append("Debug")
+                  fields.append(f"{size} МиБ")
+                  for checksum in (name + ".sha256", name[:-4] + ".sha256", "SHA256SUMS.txt"):
+                      if checksum in assets:
+                          fields.append(f'<a href="{base}{quote(checksum, safe="")}">SHA-256</a>')
+                          break
+                  fields.append(f'<a href="{web}/releases">Все версии</a>')
+                  return ('<p align="center">\n'
+                          f'  <a href="{apk}"><img src="assets/download.png" width="364" '
+                          'alt="Скачать последнюю версию Nola для Android в формате APK"></a>\n'
+                          '</p>\n\n<p align="center">\n  ' + " · ".join(fields) + '\n</p>')
+              return None
+
+          start = "<!-- nola:download -->"
+          end = "<!-- /nola:download -->"
+          # Some upload tools publish the tag before attaching the APK and checksum.
+          if os.environ.get("GITHUB_EVENT_NAME") == "release":
+              with open(os.environ["GITHUB_EVENT_PATH"]) as event_file:
+                  event = json.load(event_file)
+              if event["action"] == "published":
+                  for wait in range(6):
+                      current = api("releases/" + str(event["release"]["id"]))
+                      if download([current]) and any(
+                              a["name"].endswith((".sha256", "SHA256SUMS.txt"))
+                              and a["state"] == "uploaded" for a in current["assets"]):
+                          break
+                      time.sleep(20)
+
+          for attempt in range(4):
+              block = download(api("releases?per_page=100"))
+              if not block:
+                  print("No published APK found. README unchanged.")
+                  break
+              doc = api("contents/README.md?ref=" + quote(branch, safe=""))
+              old = base64.b64decode(doc["content"]).decode()
+              if old.count(start) != 1 or old.count(end) != 1 or old.index(start) >= old.index(end):
+                  raise ValueError("Check README download markers")
+              new = old.split(start)[0] + start + "\n" + block + "\n" + end + old.split(end)[1]
+              if old == new:
+                  print("README is up to date.")
+                  break
+              try:
+                  result = api("contents/README.md", {
+                      "message": "Update Nola APK download in README",
+                      "branch": branch, "sha": doc["sha"],
+                      "content": base64.b64encode(new.encode()).decode()})
+                  print(result["commit"]["html_url"])
+                  break
+              except subprocess.CalledProcessError:
+                  if attempt == 3:
+                      raise
+                  time.sleep(3)
