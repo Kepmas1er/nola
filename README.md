@@ -7,11 +7,11 @@
 
 <!-- nola:download -->
 <p align="center">
-  <a href="https://github.com/Kepmas1er/nola/releases/download/v0.2.11/Nola-0.2.11-debug.apk"><img src="assets/download.png" width="364" alt="Скачать последнюю версию Nola для Android в формате APK"></a>
+  <a href="https://github.com/Kepmas1er/nola/releases/download/v0.2.12/Nola-0.2.12-debug.apk"><img src="assets/download.png" width="364" alt="Скачать последнюю версию Nola для Android в формате APK"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Kepmas1er/nola/releases/tag/v0.2.11"><strong>Nola 0.2.11</strong></a> · Тестовая сборка · Debug · 151 МиБ · <a href="https://github.com/Kepmas1er/nola/releases/download/v0.2.11/Nola-0.2.11-debug.apk.sha256">SHA-256</a> · <a href="https://github.com/Kepmas1er/nola/releases">Все версии</a>
+  <a href="https://github.com/Kepmas1er/nola/releases/tag/v0.2.12"><strong>Nola 0.2.12</strong></a> · Тестовая сборка · Debug · 151 МиБ · <a href="https://github.com/Kepmas1er/nola/releases/download/v0.2.12/Nola-0.2.12-debug.apk.sha256">SHA-256</a> · <a href="https://github.com/Kepmas1er/nola/releases">Все версии</a>
 </p>
 <!-- /nola:download -->
 
