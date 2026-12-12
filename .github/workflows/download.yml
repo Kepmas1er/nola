@@ -46,6 +46,7 @@ jobs:
                           not re.search(r"androidtest|unsigned|instrumentation", n, re.I)]
                   if not apks:
                       continue
+                  arm = [n for n in apks if n.lower().endswith("-arm64-v8a.apk")]
                   if len(apks) > 1:
                       apks = [n for n in apks if "universal" in n.lower()]
                   if len(apks) != 1:
@@ -62,16 +63,26 @@ jobs:
                       fields.append("Тестовая сборка")
                   if "debug" in name.lower():
                       fields.append("Debug")
-                  fields.append(f"{size} МиБ")
+                  fields.append(f"Universal · {size} МиБ" if "universal" in name.lower() else f"{size} МиБ")
                   for checksum in (name + ".sha256", name[:-4] + ".sha256", "SHA256SUMS.txt"):
                       if checksum in assets:
                           fields.append(f'<a href="{base}{quote(checksum, safe="")}">SHA-256</a>')
                           break
                   fields.append(f'<a href="{web}/releases">Все версии</a>')
+                  alternate = ""
+                  if len(arm) == 1 and arm[0] != name:
+                      filename = arm[0]
+                      href = base + quote(filename, safe="")
+                      mb = max(1, round(assets[filename]["size"] / 1048576))
+                      alternate = (f'\n\n<p align="center">\n  <a href="{href}">'
+                                   f'<strong>Скачать для ARM64</strong></a> · {mb} МиБ')
+                      if filename + ".sha256" in assets:
+                          alternate += f' · <a href="{href}.sha256">SHA-256</a>'
+                      alternate += '\n</p>'
                   return ('<p align="center">\n'
                           f'  <a href="{apk}"><img src="assets/download.png" width="364" '
                           'alt="Скачать последнюю версию Nola для Android в формате APK"></a>\n'
-                          '</p>\n\n<p align="center">\n  ' + " · ".join(fields) + '\n</p>')
+                          '</p>\n\n<p align="center">\n  ' + " · ".join(fields) + '\n</p>' + alternate)
               return None
 
           start = "<!-- nola:download -->"
