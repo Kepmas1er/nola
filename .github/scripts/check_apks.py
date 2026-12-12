@@ -29,6 +29,7 @@ VERSION = TAG[1:]
 GPS = tuple(map(int, VERSION.split("."))) >= (0, 2, 19)
 BACKGROUND = tuple(map(int, VERSION.split("."))) >= (0, 2, 20)
 BATTERY = tuple(map(int, VERSION.split("."))) >= (0, 2, 21)
+FILTER_SETTINGS = tuple(map(int, VERSION.split("."))) >= (0, 2, 22)
 UPGRADE = BACKGROUND and os.environ.get("NOLA_API") == "36"
 PREVIOUS_SHA = "349235b7449e00027dc3c7c68ba55c40d5df243113f7e89448ac6c4ce19fd446"
 PREVIOUS = ROOT / "Nola-0.2.19-universal.apk"
@@ -111,6 +112,9 @@ def check():
                     "Unexpected background access declaration for this version")
             require(("android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" in info) == BATTERY,
                     "Unexpected battery request declaration for this version")
+            if FILTER_SETTINGS:
+                for permission in ["ACCESS_LOCATION_EXTRA_COMMANDS", "RECEIVE_BOOT_COMPLETED"]:
+                    require("android.permission." + permission in info, "GPS tools permission missing")
         with ZipFile(apk) as archive:
             names = archive.namelist()
             require(len(set(names)) == len(names) and archive.testzip() is None, "Damaged APK")
@@ -285,6 +289,24 @@ def smoke():
             print("Android exempted Nola. Checklist updated without starting GPS", flush=True)
         tap("continue")
         visible(["Start monitoring"])
+        if FILTER_SETTINGS:
+            shell("am", "start", "-W", "-n", activity, "-a", "dev.nola.android.OPEN_GPS_FILTER")
+            visible(["Start filtering"])
+            tap("filter settings", scroll=True)
+            find(["gps and network difference"])
+            find(["check interval"], scroll=True)
+            tap("test filter", scroll=True)
+            find(["with no satellites, the filter uses a ±46 m network fix."])
+            find(["two 12 km jumps triggered the filter."])
+            find(["the filter released the receiver for a probe and returned to gps after stable fixes."])
+            shell("input", "keyevent", "KEYCODE_BACK")
+            visible(["Filter settings"])
+            shell("input", "keyevent", "KEYCODE_BACK")
+            visible(["Start filtering"])
+            require("dev.nola.gps.GpsService" not in shell("dumpsys", "activity", "services", PACK),
+                    "A navigation action or simulation started GPS")
+            print("Filter settings, network-only start, jump and recovery simulation passed without starting GPS",
+                  flush=True)
 
     def test_editor():
         # A local fixture on this new emulator. No subscription or external server.
