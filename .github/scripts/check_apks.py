@@ -28,6 +28,7 @@ require(re.fullmatch(r"v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", TAG), "Use a tag li
 VERSION = TAG[1:]
 GPS = tuple(map(int, VERSION.split("."))) >= (0, 2, 19)
 BACKGROUND = tuple(map(int, VERSION.split("."))) >= (0, 2, 20)
+BATTERY = tuple(map(int, VERSION.split("."))) >= (0, 2, 21)
 UPGRADE = BACKGROUND and os.environ.get("NOLA_API") == "36"
 PREVIOUS_SHA = "349235b7449e00027dc3c7c68ba55c40d5df243113f7e89448ac6c4ce19fd446"
 PREVIOUS = ROOT / "Nola-0.2.19-universal.apk"
@@ -108,8 +109,8 @@ def check():
                 require("android.permission." + permission in info, "GPS permission missing")
             require(("android.permission.ACCESS_BACKGROUND_LOCATION" in info) == BACKGROUND,
                     "Unexpected background access declaration for this version")
-            require("android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" not in info,
-                    "Unexpected battery exemption request")
+            require(("android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" in info) == BATTERY,
+                    "Unexpected battery request declaration for this version")
         with ZipFile(apk) as archive:
             names = archive.namelist()
             require(len(set(names)) == len(names) and archive.testzip() is None, "Damaged APK")
@@ -241,6 +242,47 @@ def smoke():
                 shell("input", "keyevent", "KEYCODE_BACK")
             find(["allowed all the time"], scroll=True)
             print("Android allowed all the time. Nola refreshed the status without starting GPS", flush=True)
+        if BATTERY:
+            # Exercise the actual Android dialog. Never modify an allowlist
+            # through adb. The package is installed on a new disposable AVD.
+            def battery_state(expected):
+                entries = shell("dumpsys", "deviceidle", "whitelist").splitlines()
+                require(any(line.startswith("system,") for line in entries), "No device idle list")
+                actual = any(line.strip().startswith("user," + PACK + ",") for line in entries)
+                require(actual == expected, "Unexpected battery exemption")
+                require("dev.nola.gps.GpsService" not in shell("dumpsys", "activity", "services", PACK),
+                        "Battery request started GPS")
+
+            def answer(allow):
+                tap("battery optimization", scroll=True)
+                for _ in range(6):
+                    xml = shell("uiautomator dump /data/local/tmp/nola-battery.xml >/dev/null "
+                                "&& cat /data/local/tmp/nola-battery.xml || true")
+                    if "<hierarchy" in xml:
+                        nodes = [n for n in ET.fromstring(xml[xml.index("<hierarchy"):]).iter("node")
+                                 if n.get("package") == "com.android.settings"]
+                        buttons = {n.get("resource-id"): n for n in nodes if n.get("enabled") == "true"}
+                        if (all("android:id/button" + i in buttons for i in ("1", "2")) and
+                                any("Nola" in n.get("text", "") for n in nodes)):
+                            button = buttons["android:id/button1" if allow else "android:id/button2"]
+                            x, y, x2, y2 = map(int, re.findall(r"-?\d+", button.get("bounds")))
+                            require(x2 > x and y2 > y, "Empty battery dialog button")
+                            shell("input", "tap", str((x+x2)//2), str((y+y2)//2))
+                            return
+                    time.sleep(1)
+                focus = shell("dumpsys window | grep mCurrentFocus || true")
+                raise RuntimeError(f"No Nola battery dialog after one tap on API {level}: {focus}")
+
+            find(["optimization on"], scroll=True)
+            battery_state(False)
+            answer(False)
+            find(["optimization on"], scroll=True)
+            battery_state(False)
+            print("Battery dialog opened for Nola. Cancel kept optimization on", flush=True)
+            answer(True)
+            find(["optimization off"], scroll=True)
+            battery_state(True)
+            print("Android exempted Nola. Checklist updated without starting GPS", flush=True)
         tap("continue")
         visible(["Start monitoring"])
 
