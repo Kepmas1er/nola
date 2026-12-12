@@ -162,17 +162,25 @@ def smoke():
         def tap(label):
             shell("input", "tap", *control(label))
 
-        def change_name():
+        def change_name(discard):
+            # A focused Android 9 text field can prevent UIAutomator from reaching idle.
+            # Locate the fixed toolbar and footer before focusing the field. Verify the
+            # result after leaving it, including a fresh re-read of the saved name.
+            action = control("Back") if discard else control("apply", field="config-apply")
             shell("input", "tap", *control("name", field="config-NAME", expected="LabNode"))
             shell("input keyevent KEYCODE_MOVE_END && input text x")
-            control("edited name", field="config-NAME", expected="LabNodex")
+            time.sleep(0.7)
+            if "mInputShown=true" in shell("dumpsys input_method | grep mInputShown || true"):
+                shell("input", "keyevent", "KEYCODE_BACK")
+                time.sleep(0.7)
+            require(PACK in shell("dumpsys window | grep mCurrentFocus"), "Editor lost focus")
+            shell("input", "tap", *action)
 
         tap("Import")
         control("LabNode")
         tap("Server details")
         tap("Configuration")
-        change_name()
-        tap("Back")
+        change_name(discard=True)
         tap("Discard")
         control("LabNode")
         print("Shared local server imported. Discard left the original name intact", flush=True)
@@ -182,13 +190,15 @@ def smoke():
         tap("Edit link")
         tap("Preview")
         tap("Fill in fields")
-        change_name()
-        tap("Save")
+        change_name(discard=False)
         control("LabNodex")
         shell("am", "force-stop", PACK)
         require("Status: ok" in shell("am", "start", "-W", "-n", activity), "Could not reopen catalog")
         tap("Servers")
         control("LabNodex")
+        tap("Server details")
+        tap("Configuration")
+        control("saved name", field="config-NAME", expected="LabNodex")
         print("Link preview repopulated the form. Renamed server persisted after relaunch", flush=True)
 
     def sample_card():
