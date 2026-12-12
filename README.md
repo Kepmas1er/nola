@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Kepmas1er/nola/releases/tag/v0.2.10"><strong>Nola 0.2.10</strong></a> · Тестовая сборка · 151 МиБ · <a href="https://github.com/Kepmas1er/nola/releases/download/v0.2.10/Nola-0.2.10-debug.apk.sha256">SHA-256</a> · <a href="https://github.com/Kepmas1er/nola/releases">Все версии</a>
+  <a href="https://github.com/Kepmas1er/nola/releases/tag/v0.2.10"><strong>Nola 0.2.10</strong></a> · Тестовая сборка · Debug · 151 МиБ · <a href="https://github.com/Kepmas1er/nola/releases/download/v0.2.10/Nola-0.2.10-debug.apk.sha256">SHA-256</a> · <a href="https://github.com/Kepmas1er/nola/releases">Все версии</a>
 </p>
 <!-- /nola:download -->
 
