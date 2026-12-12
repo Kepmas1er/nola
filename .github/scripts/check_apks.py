@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -131,6 +132,40 @@ def smoke():
         focus = shell("dumpsys window windows | grep -E 'mCurrentFocus=|mFocusedApp=' || true")
         raise RuntimeError(f"Could not find {texts[0]} in Nola, focused window: {focus}")
 
+    def sample_card():
+        # Keep the samples in memory. Ignore the notification area and navigation bar.
+        raw = subprocess.check_output(["adb", "-s", serial, "exec-out", "screencap"], timeout=45)
+        w, h = struct.unpack_from("<II", raw)
+        require(320 <= w <= 4096 and 640 <= h <= 8192, "Unexpected emulator display size")
+        stride, header = divmod(len(raw), w * h)
+        require(stride in (2, 3, 4) and 12 <= header <= 64, "Unsupported screen buffer")
+        return b"".join(raw[header + stride * (y*w + w//14) + 1:
+                            header + stride * (y*w + w*13//14):stride*4]
+                        for y in range(h*22//100, h*39//100, 4))
+
+    def test_motion():
+        still = sample_card()
+        time.sleep(0.7)
+        require(still == sample_card(), "Home kept moving with system animations disabled")
+        shell("am", "force-stop", PACK)
+        shell("settings", "put", "global", "animator_duration_scale", "1")
+        require("Status: ok" in shell("am", "start", "-W", "-n", activity), "Could not restart Nola")
+        time.sleep(2)
+        require(PACK in shell("dumpsys window | grep mCurrentFocus"), "Expected the Nola window")
+        first = sample_card()
+        scores = []
+        for _ in range(2):
+            time.sleep(0.7)
+            frame = sample_card()
+            require(len(first) == len(frame) == len(still), "Display changed size")
+            scores.append(sum(abs(a - b) > 2 for a, b in zip(first, frame)))
+        print(f"Home card with reduced motion: still. With normal motion: {scores} of {len(first)} samples changed")
+        require(min(scores) > len(first) // 500, "Home wave did not move")
+        require(sum(abs(a - b) > 48 for a, b in zip(still, first)) < len(still) // 10,
+                "Unexpected content change on the home screen")
+        require("dev.nola.gps.GpsService" not in shell("dumpsys", "activity", "services", PACK),
+                "GPS started on relaunch")
+
     adb("wait-for-device", timeout=180)
     for _ in range(90):
         if shell("getprop", "sys.boot_completed") == "1":
@@ -156,6 +191,9 @@ def smoke():
     visible(["VPN"])
     print(f"Universal installed and home rendered on API {level}")
     if GPS:
+        test_motion()
+        shell("settings", "put", "global", "animator_duration_scale", "0")
+        shell("am", "force-stop", PACK)
         shell("am", "start", "-W", "-n", activity, "-a", "dev.nola.android.OPEN_GPS")
         visible(["GPS setup", "Настройка GPS"])
         visible(["Device location", "Геолокация телефона"])

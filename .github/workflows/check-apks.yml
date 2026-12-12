@@ -74,7 +74,12 @@ jobs:
           export ANDROID_AVD_HOME="$RUNNER_TEMP/nola-avd"
           mkdir -p "$ANDROID_AVD_HOME"
           image="system-images;android-$NOLA_API;$NOLA_IMAGE;x86_64"
-          sdkmanager --install "emulator" "$image" | tail -c 1000
+          for attempt in 1 2 3; do
+            if sdkmanager --install "emulator" "$image" | tail -c 1000; then break; fi
+            if (( attempt == 3 )); then exit 1; fi
+            echo "Retrying emulator SDK download after an installation error"
+            sleep "$((attempt * 10))"
+          done
           avdmanager create avd --name nola --package "$image" --device pixel_6 \
             --path "$ANDROID_AVD_HOME/nola.avd" --force <<< "no"
           test -s "$ANDROID_AVD_HOME/nola.avd/config.ini"
